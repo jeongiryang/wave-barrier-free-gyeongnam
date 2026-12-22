@@ -34,6 +34,43 @@ export async function fetchDestinationCrowd(
   return data?.crowd || null;
 }
 
+// The selected map leg and the automatic timetable scan can overlap.
+// Join identical live reads in this tab only. Never retain a finished route.
+type PendingRoute = {
+  controller: AbortController;
+  work: Promise<RouteDataBundle>;
+  readers: number;
+};
+const pendingTransit = new Map<string, PendingRoute>();
+
+function joinTransit(url: string, signal: AbortSignal): Promise<RouteDataBundle> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  let entry = pendingTransit.get(url);
+  if (!entry) {
+    const controller = new AbortController();
+    const work = plannerJson<RouteDataBundle>(url, {
+      cache: "no-store", signal: controller.signal, timeoutMs: CLIENT_BUDGET_MS.route,
+    }).finally(() => {
+      if (pendingTransit.get(url)?.controller === controller) pendingTransit.delete(url);
+    });
+    entry = { controller, work, readers: 0 };
+    pendingTransit.set(url, entry);
+  }
+  const flight = entry;
+  flight.readers++;
+  return new Promise<RouteDataBundle>((resolve, reject) => {
+    const abort = () => {
+      reject(signal.reason);
+      if (--flight.readers === 0) {
+        if (pendingTransit.get(url) === flight) pendingTransit.delete(url);
+        flight.controller.abort();
+      }
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    flight.work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 export function fetchRouteData(
   origin: RoutePoint,
   destination: { lat: number; lng: number },
@@ -47,7 +84,9 @@ export function fetchRouteData(
     endLng: String(destination.lng),
     mode,
   });
-  return plannerJson<RouteDataBundle>(`/api/route?${params.toString()}`, {
+  const url = `/api/route?${params.toString()}`;
+  if (mode === "transit") return joinTransit(url, signal);
+  return plannerJson<RouteDataBundle>(url, {
     cache: "no-store",
     signal,
     timeoutMs: CLIENT_BUDGET_MS.route,

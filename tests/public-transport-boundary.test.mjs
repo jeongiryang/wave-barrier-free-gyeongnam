@@ -24,7 +24,7 @@ function loadServer(fetchFixture) {
       if (!specifier.startsWith(".")) throw new Error("Unexpected external module in provider fixture");
       return load(resolve(dirname(path), specifier));
     };
-    new Function("module", "exports", "require", "fetch", outputText)(compiledModule, compiledModule.exports, require, fetchFixture);
+    new Function("module", "exports", "require", "fetch", "window", outputText)(compiledModule, compiledModule.exports, require, fetchFixture, { setTimeout, clearTimeout });
     return compiledModule.exports;
   };
   return load;
@@ -408,4 +408,36 @@ test("arrival snapshots retain the actual retrieval time instead of the later re
   }
   assert.equal(model.buildPublicTransportContext(env, { ...old, arrivals: { ok: false, error: "unavailable" } }).context.arrivalRetrievedAt, null);
   assert.equal(calls.filter(path => path.includes("ArvlInfo")).length, 1);
+});
+
+test("concurrent map and itinerary reads share only the same pending transit leg", async () => {
+  const calls = [];
+  const load = loadServer((url, opts) => new Promise((resolve, reject) => {
+    calls.push({ url, signal: opts.signal, send: data => resolve(Response.json(data)) });
+    opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+  }));
+  const { fetchRouteData } = load('features/planner/services/route-data.ts');
+  const a = new AbortController(), b = new AbortController(), c = new AbortController();
+  const read = (caller, lat = 35.23, mode = 'transit') =>
+    fetchRouteData({ lat: 35.2, lng: 128.6 }, { lat, lng: 128.63 }, mode, caller.signal);
+  const map = read(a), trip = read(b), other = read(c, 35.24), car = read(c, 35.23, 'car');
+  assert.equal(calls.length, 3);
+  a.abort();
+  await assert.rejects(map, { name: 'AbortError' });
+  assert.equal(calls[0].signal.aborted, false);
+  calls[0].send({ message: 'original' });
+  calls[1].send({ message: 'other' });
+  calls[2].send({ message: 'car' });
+  assert.deepEqual(await Promise.all([trip, other, car]), [{ message: 'original' }, { message: 'other' }, { message: 'car' }]);
+  const fresh = read(b);
+  assert.equal(calls.length, 4);
+  b.abort();
+  assert.equal(calls[3].signal.aborted, true);
+  const replacement = read(c);
+  await assert.rejects(fresh, { name: 'AbortError' });
+  await assert.rejects(read(b), { name: 'AbortError' });
+  const same = read(c);
+  assert.equal(calls.length, 5);
+  calls[4].send({ message: 'new' });
+  assert.deepEqual(await Promise.all([replacement, same]), [{ message: 'new' }, { message: 'new' }]);
 });

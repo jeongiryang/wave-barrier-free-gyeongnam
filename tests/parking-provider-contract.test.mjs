@@ -245,6 +245,31 @@ test('cold workers share only completed regional lots, with their original sourc
   assert.equal(second.requests.length, 0);
 });
 
+for (const success of [true, false]) test(`refreshing valid public parking data never blocks the visitor or publishes a failed update: ${success}`, async () => {
+  const store = sharedStore();
+  const checkedAt = new Date(Date.now() - 19 * 3600000).toISOString();
+  store.saved = { checkedAt, count: 1, items: [lot(1)] };
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const h = harness(async () => {
+    await wait;
+    return success ? Response.json(pageBody(1, 1, [lot(2)])) : new Response('', { status: 502 });
+  }, { store, budgetMs: 200 });
+  try {
+    const calls = await Promise.all([h.run(), h.run('753302')]);
+    assert.equal(h.requests.length, 1);
+    for (const response of calls) {
+      assert.equal(response.body.checkedAt, checkedAt);
+      assert.equal(response.body.items[0].id, 'P1');
+    }
+  } finally { release(); }
+  await Promise.all(store.tasks);
+  const hit = await h.run();
+  assert.equal(hit.body.items[0].id, success ? 'P2' : 'P1');
+  assert.equal(hit.body.checkedAt === checkedAt, !success);
+  assert.equal(h.requests.length, 1);
+});
+
 test('a caller deadline cannot publish partial data or stop a bounded shared refresh', async () => {
   let unblock;
   const delayed = new Promise(resolve => { unblock = resolve; });
