@@ -1,4 +1,5 @@
 import type { Env } from "../shared/env";
+import { SERVER_BUDGET_MS } from "../../lib/request-budget.js";
 import { clean } from "../shared/http";
 import {
   attemptProvider as attempt,
@@ -34,20 +35,13 @@ export function arrivalDependencyFailure(nearbyStops: ProviderAttempt | null): P
   return null;
 }
 
-export async function fetchPublicTransportSnapshot(env: Env, endLat: number, endLng: number): Promise<PublicTransportSnapshot> {
-  const korailKey = Boolean(publicTransportKey(env, "korail"));
-  const tagoKey = Boolean(publicTransportKey(env, "tago"));
-  const runYmd = koreaYmd();
-  const [korailPlans, nearbyStops, trainCatalog, expressCatalog, intercityCatalog] = await Promise.all([
-        korailKey ? attempt(fetchPublicTransport(env, "korail", "https://apis.data.go.kr/B551457/run/v2", "travelerTrainRunPlan2", {
-          returnType: "JSON", numOfRows: "10", "cond[run_ymd::GTE]": runYmd, "cond[run_ymd::LTE]": runYmd,
-        })) : null,
-        tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/BusSttnInfoInqireService", "getCrdntPrxmtSttnList", { gpsLati: String(endLat), gpsLong: String(endLng), numOfRows: "8" })) : null,
-        tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/TrainInfo", "GetCtyCodeList")) : null,
-        tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/ExpBusInfo", "GetExpBusTrminlList", { numOfRows: "100" })) : null,
-        tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/SuburbsBusInfo", "GetSuberbsBusTrminlList", { numOfRows: "100" })) : null,
-      ]);
-
+// Only bus arrivals depend on the stop lookup. Both must finish within the
+// same route deadline, even when a terminal catalogue is slow or unavailable.
+async function fetchNearbyBus(env: Env, endLat: number, endLng: number) {
+  const deadline = AbortSignal.timeout(SERVER_BUDGET_MS.route);
+  const nearbyStops = await attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/BusSttnInfoInqireService", "getCrdntPrxmtSttnList", {
+    gpsLati: String(endLat), gpsLong: String(endLng), numOfRows: "8",
+  }, deadline));
   let arrivals: ProviderAttempt | null = arrivalDependencyFailure(nearbyStops);
   let arrivalRetrievedAt: string | null = null;
   if (nearbyStops?.ok && nearbyStops.value.items.length) {
@@ -55,9 +49,25 @@ export async function fetchPublicTransportSnapshot(env: Env, endLat: number, end
     const cityCode = clean(stop.citycode || stop.cityCode);
     const nodeId = clean(stop.nodeid || stop.nodeId);
     if (cityCode && nodeId) {
-      arrivals = await attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/ArvlInfoInqireService", "getSttnAcctoArvlPrearngeInfoList", { cityCode, nodeId, numOfRows: "8" }));
+      arrivals = await attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/ArvlInfoInqireService", "getSttnAcctoArvlPrearngeInfoList", { cityCode, nodeId, numOfRows: "8" }, deadline));
       if (arrivals.ok) arrivalRetrievedAt = new Date().toISOString();
     }
   }
-  return { korailKey, tagoKey, korailPlans, nearbyStops, trainCatalog, expressCatalog, intercityCatalog, arrivals, arrivalRetrievedAt };
+  return { nearbyStops, arrivals, arrivalRetrievedAt };
+}
+
+export async function fetchPublicTransportSnapshot(env: Env, endLat: number, endLng: number): Promise<PublicTransportSnapshot> {
+  const korailKey = Boolean(publicTransportKey(env, "korail"));
+  const tagoKey = Boolean(publicTransportKey(env, "tago"));
+  const runYmd = koreaYmd();
+  const [korailPlans, bus, trainCatalog, expressCatalog, intercityCatalog] = await Promise.all([
+    korailKey ? attempt(fetchPublicTransport(env, "korail", "https://apis.data.go.kr/B551457/run/v2", "travelerTrainRunPlan2", {
+      returnType: "JSON", numOfRows: "10", "cond[run_ymd::GTE]": runYmd, "cond[run_ymd::LTE]": runYmd,
+    })) : null,
+    tagoKey ? fetchNearbyBus(env, endLat, endLng) : { nearbyStops: null, arrivals: null, arrivalRetrievedAt: null },
+    tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/TrainInfo", "GetCtyCodeList")) : null,
+    tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/ExpBusInfo", "GetExpBusTrminlList", { numOfRows: "100" })) : null,
+    tagoKey ? attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/SuburbsBusInfo", "GetSuberbsBusTrminlList", { numOfRows: "100" })) : null,
+  ]);
+  return { korailKey, tagoKey, korailPlans, ...bus, trainCatalog, expressCatalog, intercityCatalog };
 }

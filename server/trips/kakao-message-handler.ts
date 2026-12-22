@@ -19,7 +19,7 @@ export async function kakaoMessageHandler(request: Request) {
     const account = (await context.internalAdapter.findAccounts(session.user.id)).find(account => account.providerId === "kakao");
     if (!account || !account.scope?.split(/[ ,]+/).includes("talk_message")) return reply({ code: "CONSENT_REQUIRED", error: "카카오 메시지 전송에 동의하면 나와의 채팅으로 일정을 보낼 수 있어요." }, 403);
     let token;
-    try { token = await auth.api.getAccessToken({ body: { providerId: "kakao", accountId: account.accountId }, headers: await headers() }); }
+    try { token = await auth.api.getAccessToken({ body: { accountId: account.id }, headers: await headers() }); }
     catch { return reply({ code: "CONSENT_REQUIRED", error: "카카오 연결을 다시 확인해 주세요." }, 403); }
     if (!token.accessToken) return reply({ code: "CONSENT_REQUIRED", error: "카카오 연결을 다시 확인해 주세요." }, 403);
     await repo.reserveKakaoSend(session.user.id, trip.id);

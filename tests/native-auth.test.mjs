@@ -63,6 +63,9 @@ test("existing UUID/scrypt credential signs in unchanged; session/signout use on
   assert.equal(login.status, 200, await login.clone().text());
   const signedIn = await login.json();
   assert.equal(signedIn.user.id, f.id);
+  const change = await f.request("/change-password", { currentPassword: password, newPassword: "a".repeat(17) }, cookie(login));
+  assert.equal(change.status, 400);
+  assert.equal((await change.json()).code, "PASSWORD_TOO_LONG");
   assert.equal(f.db.prepare("SELECT password FROM account").get().password, f.hash);
   assert.match(cookie(login), /__Secure-wave-auth.session_token=/);
   assert.match(login.headers.get("set-cookie"), /HttpOnly/i);
@@ -81,6 +84,7 @@ test("password recovery mails a one-use token, preserves user identity, and revo
   assert.equal(f.mails.length, 1);
   const url = new URL(f.mails[0].url);
   const token = url.pathname.split("/").pop();
+  assert.equal((await f.request("/reset-password", { token, newPassword: "a".repeat(17) })).status, 400);
   const changed = await f.request("/reset-password", { token, newPassword: "Recovered-456!" });
   assert.equal(changed.status, 200, await changed.clone().text());
   assert.equal(await (await f.request("/get-session", null, cookie(login))).json(), null);
@@ -130,10 +134,10 @@ test("message consent expands only an explicit fresh linked-account flow and kee
   assert.equal(completed.headers.get("location"), "/my-trips");
   const row = f.db.prepare("SELECT * FROM account WHERE providerId='kakao'").get();
   assert.equal(row.userId, f.id); assert.match(row.scope, /talk_message/); assert.notEqual(row.accessToken, "message-fixture-token");
-  const token = await f.auth.api.getAccessToken({ body: { providerId: "kakao", accountId: "123456789" }, headers: new Headers({ Cookie: sessionCookie }) });
+  const token = await f.auth.api.getAccessToken({ body: { accountId: row.id }, headers: new Headers({ Cookie: sessionCookie }) });
   assert.equal(token.accessToken, "message-fixture-token");
   f.db.prepare('UPDATE account SET "accessTokenExpiresAt"=? WHERE providerId=\'kakao\'').run(Date.now() - 10000);
-  const refreshed = await f.auth.api.getAccessToken({ body: { providerId: "kakao", accountId: "123456789" }, headers: new Headers({ Cookie: sessionCookie }) });
+  const refreshed = await f.auth.api.getAccessToken({ body: { accountId: row.id }, headers: new Headers({ Cookie: sessionCookie }) });
   assert.equal(refreshed.accessToken, "message-fixture-token");
   f.db.prepare('UPDATE session SET "createdAt"=?').run(Date.now() - 601000);
   assert.equal((await f.request("/link-social", { provider: "kakao", scopes: ["talk_message"] }, sessionCookie)).status, 401);
@@ -227,7 +231,13 @@ test("verified Kakao email never implicitly merges; explicit linking preserves t
   const socialLogin = await roundTrip("/sign-in/social");
   const session = await f.request("/get-session", null, cookie(socialLogin.completed));
   assert.equal((await session.json()).user.id, f.id);
-  const unlink = await f.request("/unlink-account", { providerId: "kakao" }, cookie(login));
+  const linked = await f.request("/list-accounts", null, cookie(login));
+  const rows = await linked.json();
+  assert.equal(rows.find(item => item.providerId === "kakao").id, account.id);
+  const credential = rows.find(item => item.providerId === "credential");
+  assert.equal((await f.request("/unlink-account", { accountId: credential.id }, cookie(login))).status, 400);
+  assert.deepEqual(f.unlinks, []);
+  const unlink = await f.request("/unlink-account", { accountId: account.id }, cookie(login));
   assert.equal(unlink.status, 200, await unlink.clone().text());
   assert.deepEqual(f.unlinks, ["123456789"]);
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM account").get().n, 1);
@@ -236,8 +246,12 @@ test("verified Kakao email never implicitly merges; explicit linking preserves t
   const pendingState = new URL((await pending.json()).url).searchParams.get("state");
   await f.request("/sign-out", {}, cookie(login));
   const revoked = await f.request(`/callback/kakao?code=fixture-code&state=${encodeURIComponent(pendingState)}`, null, `${cookie(login)}; ${cookie(pending)}`);
-  assert.equal(revoked.status, 401);
-  assert.equal((await revoked.json()).code, "SESSION_EXPIRED");
+  // Better Auth rejects a revoked source session before the account write hook.
+  assert.equal(revoked.status, 302);
+  const failure = new URL(revoked.headers.get("location"), AUTH_ORIGIN);
+  assert.equal(failure.origin + failure.pathname, AUTH_ORIGIN + "/api/auth/error");
+  assert.equal(failure.searchParams.get("error"), "unable_to_link_account");
+  assert.equal(await (await f.request("/get-session", null, cookie(revoked))).json(), null);
   assert.equal(f.db.prepare("SELECT count(*) AS n FROM account").get().n, 1);
 });
 

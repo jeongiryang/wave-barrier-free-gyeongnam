@@ -100,6 +100,48 @@ test("정류장 실패로 조회하지 못한 도착정보를 준비됨으로 �
 
 const publicResponse = (body, resultCode = "00") => ({ response: { header: { resultCode }, body } });
 
+test("정류장 조회가 끝나면 터미널 목록을 기다리지 않고 남은 시간 안에 도착정보를 조회한다", async () => {
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const signals = [];
+  const load = loadServer(async (input, options) => {
+    const path = new URL(input).pathname;
+    if (path.includes("ExpBusInfo")) {
+      await delayed;
+      throw new DOMException("slow catalogue", "TimeoutError");
+    }
+    if (path.includes("BusSttnInfo") || path.includes("ArvlInfo")) signals.push(options.signal);
+    return Response.json(publicResponse(path.includes("BusSttnInfo")
+      ? { totalCount: 1, items: { item: [{ nodeid: "STOP", citycode: "38030" }] } }
+      : path.includes("ArvlInfo")
+        ? { totalCount: 1, items: { item: [{ routeno: "101", arrtime: 120 }] } }
+        : { totalCount: 0, items: "" }));
+  });
+  const env = { TAGO_API_KEY: "fixture-only" };
+  const pending = load("server/transport/public-provider-queries.ts").fetchPublicTransportSnapshot(env, 35.2, 128.6);
+  await new Promise(resolve => setImmediate(resolve));
+  const beforeCatalogue = signals.length;
+  release();
+  const snapshot = await pending;
+  assert.equal(beforeCatalogue, 2);
+  assert.ok(signals[0] instanceof AbortSignal);
+  assert.equal(signals[0], signals[1]);
+  assert.equal(snapshot.expressCatalog.failure.kind, "timeout");
+  assert.equal(snapshot.arrivals.value.items[0].arrtime, 120);
+  assert.ok(snapshot.arrivalRetrievedAt);
+});
+
+test("공유된 마감 시각 뒤에는 버스 도착 API에 추가 요청을 보내지 않는다", async () => {
+  const { calls, load } = fixtureTransport();
+  const { fetchPublicTransportData } = load("server/shared/public-transport-provider.ts");
+  await assert.rejects(
+    fetchPublicTransportData({ TAGO_API_KEY: "fixture-only" }, "tago", "https://apis.data.go.kr/1613000/ArvlInfoInqireService",
+      "getSttnAcctoArvlPrearngeInfoList", {}, AbortSignal.abort()),
+    error => error.failure?.kind === "timeout",
+  );
+  assert.equal(calls.length, 0);
+});
+
 // TrainInfo/GetCtyCodeList is an unpaginated catalog in the official TAGO schema:
 // https://www.data.go.kr/data/15098552/openapi.do (GetCtyCodeList_response).
 const trainCityUrl = "https://apis.data.go.kr/1613000/TrainInfo";

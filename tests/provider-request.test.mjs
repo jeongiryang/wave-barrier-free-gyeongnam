@@ -22,6 +22,21 @@ test("hard quota without verified reset remains closed and does not affect anoth
   await assert.rejects(run(context,"https://example.test",{},fetcher));assert.equal(calls,1);
   await assert.rejects(run({...context,operation:"other"},"https://example.test",{},fetcher));assert.equal(calls,2);
 });
+test("a shorter bus lookup deadline ends its own wait without cancelling another traveller's shared request", async () => {
+  const run = createProviderRequester();
+  const bus = { ...context, provider: "tago", operation: "arrivals" };
+  let release, calls = 0;
+  const ready = new Promise(resolve => { release = resolve; });
+  const fetcher = async () => { calls++; await ready; return response(200, { ok: true }); };
+  const first = run(bus, "https://example.test/bus", {}, fetcher);
+  const short = new AbortController();
+  const second = run(bus, "https://example.test/bus", { signal: short.signal }, fetcher);
+  short.abort();
+  await assert.rejects(second, error => error.failure.kind === "timeout");
+  release();
+  assert.deepEqual(await (await first).json(), { ok: true });
+  assert.equal(calls, 1);
+});
 test("concurrent identical requests coalesce without storing successful response data",async()=>{
   let calls=0,release;
   const ready=new Promise(resolve=>{release=resolve;});
