@@ -16,8 +16,9 @@ for (const en of [false, true]) for (const color of ["light", "dark"]) test(`${e
   await page.locator('.simple-place-row').nth(1).locator('.simple-place-add').click();
   await openItinerary(page, { start: '2026-10-08', end: '2026-10-09' });
   const card = await openDeparture(page);
-  const journeys = await departureItem(page, '이동 경로·시간');
-  const mobility = await departureItem(page, '이동 편의');
+  // Both rows belong to the open card. Do not re-enter the tool catalog for each row.
+  const journeys = await departureItem(page, '이동 경로·시간', card);
+  const mobility = await departureItem(page, '이동 편의', card);
   await routeTools(page);
   const count = (value: number) => `전체 2구간 중 ${value}구간`;
   await expect(journeys).toContainText(count(0));
@@ -46,7 +47,6 @@ for (const en of [false, true]) for (const color of ["light", "dark"]) test(`${e
   let resumeDate!: () => void; const dateGate = new Promise<void>(resolve => { resumeDate = resolve; });
   await page.route('**/api/route?*', async route => { await dateGate; return route.fallback(); });
   await closeNaruTool(page);
-  const stop = page.locator('.simple-stops > li').filter({ hasText: '용지호수공원' });
   await focusItineraryStop(page, '용지호수공원'); await page.getByRole('button', { name: '용지호수공원 일정 수정', exact: true }).click();
   const editor = page.getByRole('dialog', { name: '용지호수공원 수정', exact: true });
   await chooseWaveOption(editor.getByRole('combobox', { name: '방문 날짜', exact: true }), '2026-10-09');
@@ -90,5 +90,5 @@ for (const en of [false, true]) for (const color of ["light", "dark"]) test(`${e
     await expect(journeys).toContainText(count(2));
     await expect(journeys.locator('summary')).toContainText('조회한 정보 있음');
     await expect(mobility.locator('summary')).toContainText('확인할 정보 있음');
-    } finally { release(); }
+  } finally { release(); }
 });
