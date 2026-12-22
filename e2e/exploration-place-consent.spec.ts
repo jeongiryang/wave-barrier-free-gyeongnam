@@ -97,7 +97,9 @@ for (const theme of ["light", "dark"]) test(`${theme}: a provider failure candid
   expect(before.schedule.travelStart).toBe("2026-10-08");
   expect(before.schedule.travelEnd).toBe("2026-10-09");
   await page.reload();
-  await expect(page.locator('.simple-result-notice')).toContainText(/요청|제한/);
+  // The itinerary can also show a separate past-date notice after reload.
+  const providerNotice = page.locator('.simple-results .simple-result-notice[role="status"]').filter({ has: page.getByRole('button', { name: '다시 시도', exact: true }) });
+  await expect(providerNotice).toContainText(/요청 제한/);
   expect(await stored(page)).toEqual(before);
   await openItinerary(page);
   const view=page.getByRole('group',{name:'일정 보기 방식',exact:true});if(await view.count())await view.getByRole('button',{name:'시간표',exact:true}).click();
