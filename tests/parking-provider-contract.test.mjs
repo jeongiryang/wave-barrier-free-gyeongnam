@@ -17,7 +17,7 @@ const lot = id => ({ prkplceNo: `P${id}`, prkplceNm: `합성 주차장 ${id}`, r
 const pageBody = (pageNo, total, items) => ({ response: { header: { resultCode: '00' }, body: { pageNo, numOfRows: 1000, totalCount: total, items } } });
 const pageItems = (pageNo, total) => Array.from({ length: Math.min(1000, Math.max(0, total - (pageNo - 1) * 1000)) }, (_, index) => lot((pageNo - 1) * 1000 + index));
 
-function harness(reply, { budgetMs = 17500, key = 'noncredential-fixture' } = {}) {
+function harness(reply, { budgetMs = 17500, key = 'noncredential-fixture', store } = {}) {
   const requests = [], events = [], progress = [], requester = createProviderRequester();
   let active = 0, maxActive = 0;
   const fetcher = async (url, options) => {
@@ -36,7 +36,7 @@ function harness(reply, { budgetMs = 17500, key = 'noncredential-fixture' } = {}
     if (name.endsWith('/provider-data')) return { ...attempts, commonParams: () => ({ numOfRows: '1' }), fetchTourismData: async (_env, _service, _operation, params) => ({ items: [{ contentid: params.contentId, lDongRegnCd: '48', mapx: '128.691', mapy: '35.238' }], total: 1 }) };
     throw Error(name);
   }, fetcher, { warn: serialized => events.push(JSON.parse(serialized)), info: serialized => progress.push(JSON.parse(serialized)) });
-  return { requests, events, progress, maxActive: () => maxActive, run: (id = '2783785') => adapter.handleParkingAlternatives(new URL(`https://example.test/api/wave?action=parking-alternatives&contentId=${id}`), { TOUR_API_SERVICE_KEY_ENCODED: key }) };
+  return { requests, events, progress, maxActive: () => maxActive, run: (id = '2783785') => adapter.handleParkingAlternatives(new URL(`https://example.test/api/wave?action=parking-alternatives&contentId=${id}`), { TOUR_API_SERVICE_KEY_ENCODED: key }, store) };
 }
 
 test('official page limit and exact accessible filter retrieve later pages before ranking', async () => {
@@ -199,6 +199,83 @@ test('page concurrency is at most two and a completed set can confirm zero nearb
   const h = harness(async ({ page }) => { await new Promise(resolve => setTimeout(resolve, 5)); return Response.json(pageBody(page, 4001, pageItems(page, 4001).map(item => ({ ...item, latitude: '37.5', longitude: '127' })))); });
   const result = await h.run(); assert.equal(result.status, 200); assert.equal(result.body.status, 'empty');
   assert.equal(h.requests.length, 5); assert.equal(h.maxActive(), 2);
+});
+
+test('a fast slot starts page four while the other slot still waits for page two', async () => {
+  let unblock, seen;
+  const delayed = new Promise(resolve => { unblock = resolve; });
+  const fourth = new Promise(resolve => { seen = resolve; });
+  const h = harness(async ({ page }) => {
+    if (page === 2) await delayed;
+    if (page === 4) seen(true);
+    return Response.json(pageBody(page, 3001, pageItems(page, 3001)));
+  });
+  const result = h.run();
+  const advanced = await budgets.withinBudget(fourth, 3000, () => false);
+  unblock();
+  assert.equal((await result).status, 200);
+  assert.equal(advanced, true);
+  assert.equal(h.maxActive(), 2);
+  assert.equal(h.requests.length, 4);
+});
+
+function sharedStore() {
+  const tasks = [];
+  return {
+    saved: null, tasks,
+    async read() { return this.saved; },
+    async save(value, ttl) { assert.equal(ttl, 86400); this.saved = structuredClone(value); },
+    finish(work) { tasks.push(work); },
+  };
+}
+
+test('cold workers share only completed regional lots, with their original source time', async () => {
+  const store = sharedStore();
+  const first = harness(async () => Response.json(pageBody(1, 2, [{ ...lot(1), extra: 'private-fixture' }, { ...lot(2), rdnmadr: '서울특별시' }])), { store });
+  const loaded = await first.run();
+  assert.equal(loaded.status, 200);
+  assert.equal(store.saved.items.length, 1);
+  assert.doesNotMatch(JSON.stringify(store.saved), /fixture|2783785|serviceKey|서울특별시/);
+  store.saved.checkedAt = new Date(Date.now() - 7200000).toISOString();
+  const second = harness(() => assert.fail(), { store });
+  const hit = await second.run('753302');
+  assert.equal(hit.body.status, 'available');
+  assert.equal(hit.body.checkedAt, store.saved.checkedAt);
+  assert.deepEqual(hit.body.items, loaded.body.items);
+  assert.equal(second.requests.length, 0);
+});
+
+test('a caller deadline cannot publish partial data or stop a bounded shared refresh', async () => {
+  let unblock;
+  const delayed = new Promise(resolve => { unblock = resolve; });
+  const store = sharedStore();
+  const h = harness(async () => {
+    await delayed;
+    return Response.json(pageBody(1, 1, [lot(1)]));
+  }, { store, budgetMs: 50 });
+  const miss = await h.run();
+  assert.equal(miss.status, 502);
+  assert.equal(miss.body.failure.kind, 'timeout');
+  assert.equal(store.saved, null);
+  unblock();
+  await Promise.all(store.tasks);
+  assert.equal(store.saved.items.length, 1);
+  assert.equal((await h.run()).body.status, 'available');
+  assert.equal(h.requests.length, 1);
+});
+
+test('expired, incomplete and inaccessible stores cannot hide a page error or accept partial results', async () => {
+  const store = sharedStore();
+  for (const [age, count] of [[86400001, 1], [0, 2], [-3600000, 1]]) {
+    const invalid = { checkedAt: new Date(Date.now() - age).toISOString(), count, items: [lot(1)] };
+    store.saved = invalid;
+    const h = harness(async ({ page }) => page === 1 ? Response.json(pageBody(1, 1001, pageItems(1, 1001))) : new Response('', { status: 502 }), { store });
+    assert.equal((await h.run()).status, 502);
+    assert.equal(store.saved, invalid);
+  }
+  store.read = store.save = async () => { throw Error('cache unavailable'); };
+  const fresh = harness(async () => Response.json(pageBody(1, 1, [lot(1)])), { store });
+  assert.equal((await fresh.run()).body.status, 'available');
 });
 
 for (const format of ['wrapped', 'flat'])

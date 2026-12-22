@@ -100,6 +100,52 @@ test("정류장 실패로 조회하지 못한 도착정보를 준비됨으로 �
 
 const publicResponse = (body, resultCode = "00") => ({ response: { header: { resultCode }, body } });
 
+for (const failing of ["stop", "arrival", "both"]) test(`TAGO 99 recovery shares one retry across both calls: ${failing}`, async () => {
+  let stops = 0, arrivals = 0;
+  const signals = new Set();
+  const load = loadServer(async (input, { signal }) => {
+    const path = new URL(input).pathname;
+    if (path.includes("BusSttnInfo")) {
+      signals.add(signal);
+      if (++stops === 1 && failing !== "arrival") return Response.json(publicResponse({}, "99"));
+      return Response.json(publicResponse({ totalCount: 1, items: { item: [{ nodeid: "STOP", citycode: "38030" }] } }));
+    }
+    if (path.includes("ArvlInfo")) {
+      signals.add(signal);
+      if (++arrivals === 1 && failing !== "stop") return Response.json(publicResponse({}, "99"));
+      return Response.json(publicResponse({ totalCount: 1, items: { item: [{ arrtime: 60 }] } }));
+    }
+    return Response.json(publicResponse({ totalCount: 0, items: "" }));
+  });
+  const snapshot = await load("server/transport/public-provider-queries.ts").fetchPublicTransportSnapshot({ TAGO_API_KEY: "fixture" }, 35.2, 128.6);
+  assert.equal(stops + arrivals, 3);
+  assert.equal(signals.size, 1);
+  assert.ok(snapshot.nearbyStops.ok);
+  if (failing === "both") {
+    assert.equal(snapshot.arrivals.failure.code, "99");
+    assert.equal(snapshot.arrivalRetrievedAt, null);
+  } else {
+    assert.equal(snapshot.arrivals.value.items[0].arrtime, 60);
+    assert.ok(snapshot.arrivalRetrievedAt);
+  }
+});
+
+for (const code of ["20", "22", "23", "10", "99"]) test(`no extra TAGO calls for restrictions, bad parameters or Retry-After (${code})`, async () => {
+  let calls = 0;
+  const load = loadServer(async (input) => {
+    const path = new URL(input).pathname;
+    if (path.includes("BusSttnInfo") || path.includes("ArvlInfo")) {
+      calls++;
+      return Response.json(publicResponse({}, code), { headers: code === "99" ? { "retry-after": "60" } : {} });
+    }
+    return Response.json(publicResponse({ totalCount: 0, items: "" }));
+  });
+  const snapshot = await load("server/transport/public-provider-queries.ts").fetchPublicTransportSnapshot({ TAGO_API_KEY: "fixture" }, 35.2, 128.6);
+  assert.equal(calls, 1);
+  assert.equal(snapshot.nearbyStops.failure.code, code);
+  assert.equal(snapshot.arrivals.ok, false);
+});
+
 test("정류장 조회가 끝나면 터미널 목록을 기다리지 않고 남은 시간 안에 도착정보를 조회한다", async () => {
   let release;
   const delayed = new Promise(resolve => { release = resolve; });

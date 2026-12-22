@@ -36,7 +36,8 @@ test("버스 도착 실패와 빈 결과는 같은 상태로 표시하지 않는
     source("server/transport/public-provider-queries.ts"),
     source("server/transport/public-context-model.ts"),
   ]);
-  assert.match(queries, /arrivals = await attempt/);
+  assert.match(queries, /arrivals = await requestBus\([^\n]*getSttnAcctoArvlPrearngeInfoList/);
+  assert.match(queries, /function requestBus[\s\S]*attempt\(fetchPublicTransport\(env, "tago", service, operation, params, deadline\)\)/);
   assert.match(model, /arrivals\?\.ok[\s\S]*arrivalItems\.length \? "live" : "ready"[\s\S]*arrivals \? "error"/);
   assert.match(model, /transportProvider\("tago-bus-arrival"[\s\S]*arrivals\)/);
 });
