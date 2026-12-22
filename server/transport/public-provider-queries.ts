@@ -1,5 +1,5 @@
 import type { Env } from "../shared/env";
-import { SERVER_BUDGET_MS } from "../../lib/request-budget.js";
+import { budgetClock, SERVER_BUDGET_MS } from "../../lib/request-budget.js";
 import { clean } from "../shared/http";
 import {
   attemptProvider as attempt,
@@ -38,10 +38,25 @@ export function arrivalDependencyFailure(nearbyStops: ProviderAttempt | null): P
 // Only bus arrivals depend on the stop lookup. Both must finish within the
 // same route deadline, even when a terminal catalogue is slow or unavailable.
 async function fetchNearbyBus(env: Env, endLat: number, endLng: number) {
+  const remaining = budgetClock(SERVER_BUDGET_MS.route);
   const deadline = AbortSignal.timeout(SERVER_BUDGET_MS.route);
-  const nearbyStops = await attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/BusSttnInfoInqireService", "getCrdntPrxmtSttnList", {
+  // A transient TAGO code 99 can arrive in a successful HTTP response. Allow
+  // one additional GET across the whole chain, never a repeat of other APIs.
+  let retried = false;
+  async function requestBus(service: string, operation: string, params: Record<string, string>) {
+    const query = () => attempt(fetchPublicTransport(env, "tago", service, operation, params, deadline));
+    const first = await query();
+    if (first.ok || retried || first.failure?.kind !== "upstream_error"
+        || first.failure.code !== "99" || first.failure.httpStatus !== 200
+        || first.failure.retryAfterMs !== null || remaining() < 2500) return first;
+    retried = true;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    if (deadline.aborted || remaining() <= 0) return first;
+    return query();
+  }
+  const nearbyStops = await requestBus("https://apis.data.go.kr/1613000/BusSttnInfoInqireService", "getCrdntPrxmtSttnList", {
     gpsLati: String(endLat), gpsLong: String(endLng), numOfRows: "8",
-  }, deadline));
+  });
   let arrivals: ProviderAttempt | null = arrivalDependencyFailure(nearbyStops);
   let arrivalRetrievedAt: string | null = null;
   if (nearbyStops?.ok && nearbyStops.value.items.length) {
@@ -49,7 +64,7 @@ async function fetchNearbyBus(env: Env, endLat: number, endLng: number) {
     const cityCode = clean(stop.citycode || stop.cityCode);
     const nodeId = clean(stop.nodeid || stop.nodeId);
     if (cityCode && nodeId) {
-      arrivals = await attempt(fetchPublicTransport(env, "tago", "https://apis.data.go.kr/1613000/ArvlInfoInqireService", "getSttnAcctoArvlPrearngeInfoList", { cityCode, nodeId, numOfRows: "8" }, deadline));
+      arrivals = await requestBus("https://apis.data.go.kr/1613000/ArvlInfoInqireService", "getSttnAcctoArvlPrearngeInfoList", { cityCode, nodeId, numOfRows: "8" });
       if (arrivals.ok) arrivalRetrievedAt = new Date().toISOString();
     }
   }

@@ -91,12 +91,18 @@ async function pageFingerprint(items: ProviderItem[]) {
 }
 
 type Lookup = { result: ProviderAttempt; checkedAt: string };
+export type ParkingStore = {
+  read: () => Promise<unknown>;
+  save: (value: unknown, ttlSeconds: number) => Promise<void>;
+  finish: (work: Promise<unknown>) => void;
+};
+const parkingTtl = 24 * 60 * 60 * 1000;
 const cache = new Map<string, { lookup: Lookup; expires: number }>();
 const pending = new Map<string, Promise<Lookup>>();
 
 // Only complete successful records enter this bounded cache. In-flight failures
 // are shared as evidence, rather than discarded or cached as empty records.
-async function snapshot(key: string, ttl: number, remaining: () => number, source: typeof placeContext, work: () => Promise<ProviderResult>): Promise<Lookup> {
+async function snapshot(key: string, ttl: number, remaining: () => number, source: typeof placeContext, work: () => Promise<ProviderResult>, store?: ParkingStore): Promise<Lookup> {
   const timeout = (): Lookup => ({ result: { ok: false, error: '조회 시간 초과', failure: providerFailure(source, 'timeout') }, checkedAt: '' });
   const stored = cache.get(key);
   if (stored && stored.expires > Date.now()) return stored.lookup;
@@ -104,16 +110,54 @@ async function snapshot(key: string, ttl: number, remaining: () => number, sourc
   const existing = pending.get(key);
   if (existing) return withinBudget(existing, remaining(), timeout);
   if (pending.size >= 50) return { result: { ok: false, error: '조회 처리량 초과', unclassifiedFailure: true }, checkedAt: '' };
-  const request = withinBudget(attemptProvider(work()).then(result => ({ result, checkedAt: new Date().toISOString() })), remaining(), timeout)
+  const request = (store ? regionalSnapshot(store, remaining, work)
+    : withinBudget(attemptProvider(work()).then(result => ({ result, checkedAt: new Date().toISOString() })), remaining(), timeout))
     .then(lookup => {
       if (lookup.result.ok && !lookup.result.value.partial) {
         if (cache.size >= 100) cache.delete(cache.keys().next().value!);
-        cache.set(key, { lookup, expires: Date.now() + ttl });
+        cache.set(key, { lookup, expires: Date.parse(lookup.checkedAt) + ttl });
       }
       return lookup;
     }).finally(() => { if (pending.get(key) === request) pending.delete(key); });
   pending.set(key, request);
+  if (store) {
+    store.finish(request);
+    return withinBudget(request, remaining(), timeout);
+  }
   return request;
+}
+
+// Only verified public lots are shared. Never include the lookup point, user,
+// provider URL or key. Keep the original timestamp across cold starts.
+const regionalLot = (row: ProviderItem) =>
+  [row.rdnmadr, row.lnmadr].some(address => String(address || '').trim().startsWith('경상남도'));
+const publicFields = [
+  'prkplceNo', 'prkplceNm', 'rdnmadr', 'lnmadr', 'latitude', 'longitude', 'pwdbsPpkZoneYn', 'referenceDate',
+  'operDay', 'weekdayOperOpenHhmm', 'weekdayOperColseHhmm', 'satOperOperOpenHhmm', 'satOperCloseHhmm',
+  'holidayOperOpenHhmm', 'holidayCloseOpenHhmm', 'parkingchrgeInfo', 'institutionNm', 'phoneNumber',
+];
+async function regionalSnapshot(store: ParkingStore, remaining: () => number, work: () => Promise<ProviderResult>): Promise<Lookup> {
+  const saved = await withinBudget(store.read().catch(() => null), Math.min(400, remaining()), () => null);
+  if (record(saved) && typeof saved.checkedAt === 'string' && Array.isArray(saved.items)
+      && saved.items.length > 0 && saved.items.length === saved.count && saved.items.length <= PAGE_SIZE * MAX_PAGES
+      && saved.items.every(row => record(row) && typeof row.prkplceNo === 'string' && row.prkplceNo.trim()
+        && String(row.pwdbsPpkZoneYn).trim().toUpperCase() === 'Y' && regionalLot(row as ProviderItem))) {
+    const age = Date.now() - Date.parse(saved.checkedAt);
+    if (age >= 0 && age < parkingTtl) {
+      return { result: { ok: true, value: { items: saved.items, total: saved.items.length } }, checkedAt: saved.checkedAt };
+    }
+  }
+  const result = await attemptProvider(work());
+  const checkedAt = new Date().toISOString();
+  if (result.ok && !result.value.partial && result.value.items.length === result.value.total) {
+    const items = result.value.items.filter(regionalLot).map(row => Object.fromEntries(
+      publicFields.filter(key => typeof row[key] === 'string' || typeof row[key] === 'number').map(key => [key, row[key]]),
+    ));
+    if (items.length) {
+      store.finish(store.save({ items, checkedAt, count: items.length }, parkingTtl / 1000).catch(() => undefined));
+    }
+  }
+  return { result, checkedAt };
 }
 
 function parkingPage(data: unknown, pageNo: number, expectedTotal?: number): ProviderResult {
@@ -204,24 +248,36 @@ export async function fetchParkingData(env: Env, remaining = budgetClock(SERVER_
       fingerprints.set(fingerprint, page);
     };
     await verifyPage(first.items, 1);
-    for (let start = 2; start <= count; start += 2) {
-      const pages = Array.from({ length: Math.min(2, count - start + 1) }, (_, index) => start + index);
-      const outcomes = await Promise.all(pages.map(async number => {
+    // Two slots, not fixed pairs. A fast page can start the next request
+    // immediately. Preserve page order for tie-breaking and duplicate detection.
+    let next = 2;
+    const pages: ProviderItem[][] = [];
+    const failures: ProviderAttempt[] = [];
+    const worker = async () => {
+      while (next <= count && !signal.aborted) {
+        const number = next++;
         const result = await attemptProvider(page(number, first.total));
         // A sibling abort is not an independent timeout. Distinct failures that
         // already returned remain observable, including mixed quota/parser errors.
         const cancelled = !result.ok && cancellation.signal.aborted && !deadline.aborted
           && result.failure?.kind === 'timeout' && result.failure.httpStatus === null && result.failure.code === null;
-        if (!result.ok && !cancellation.signal.aborted) cancellation.abort();
-        return { result, cancelled, page: number };
-      }));
-      const attempts = outcomes.filter(outcome => !outcome.cancelled).map(outcome => outcome.result);
-      if (attempts.some(result => !result.ok)) {
-        outcome = deadline.aborted ? 'timeout' : 'partial';
-        const combined = combineProviderResults(items, [{ ok: true, value: first }, ...attempts]);
-        return { ...combined, total: first.total };
+        if (!result.ok) {
+          if (!cancelled) failures.push(result);
+          cancellation.abort();
+          return;
+        }
+        pages[number] = result.value.items;
       }
-      for (const result of outcomes) if (result.result.ok) { await verifyPage(result.result.value.items, result.page); items.push(...result.result.value.items); }
+    };
+    await Promise.all([worker(), worker()]);
+    if (failures.length) {
+      outcome = deadline.aborted ? 'timeout' : 'partial';
+      return { ...combineProviderResults(items, [{ ok: true, value: first }, ...failures]), total: first.total };
+    }
+    if (deadline.aborted || remaining() <= 0) throw new ProviderRequestError(providerFailure(context, 'timeout'));
+    for (let number = 2; number <= count; number++) {
+      await verifyPage(pages[number], number);
+      items.push(...pages[number]);
     }
     if (items.length !== first.total) throw malformed('final-count', { expected: first.total, actual: items.length });
     if (deadline.aborted || remaining() <= 0) throw new ProviderRequestError(providerFailure(context, 'timeout'));
@@ -247,7 +303,7 @@ function unavailable(contentId: string, result: ProviderAttempt, error: string) 
   }, 502);
 }
 
-export async function handleParkingAlternatives(url: URL, env: Env) {
+export async function handleParkingAlternatives(url: URL, env: Env, store?: ParkingStore) {
   const contentId = url.searchParams.get('contentId') || '';
   const queryKeys = [...url.searchParams.keys()];
   if (queryKeys.length !== 2 || queryKeys.some(key => !allowedQueries.has(key)) || url.searchParams.getAll('action').length !== 1 || url.searchParams.getAll('contentId').length !== 1 || !/^[1-9]\d{0,11}$/.test(contentId)) {
@@ -260,7 +316,11 @@ export async function handleParkingAlternatives(url: URL, env: Env) {
   const place = placeLookup.result.value.items.find(item => String(item.contentid) === contentId);
   const point = place && isGyeongnamPlace(place) ? supportedPlacePoint(place.mapx, place.mapy) : null;
   if (!place || !point) return json({ status: 'invalid-request', contentId, error: '경남의 공식 관광지 위치를 확인하지 못했습니다.' }, 400);
-  const parkingLookup = await snapshot('parking:accessible-national', 24 * 60 * 60000, remaining, context, () => fetchParkingData(env, remaining));
+  // A cold refresh can finish after the response on Vercel. The caller still
+  // has the original 17.5s limit and cannot receive incomplete rows.
+  const shared = env.TOUR_API_SERVICE_KEY_ENCODED?.trim() ? store : undefined;
+  const parkingLookup = await snapshot('parking:accessible-national', parkingTtl, remaining, context,
+    () => fetchParkingData(env, shared ? budgetClock(40_000) : remaining), shared);
   if (!parkingLookup.result.ok || parkingLookup.result.value.partial) return unavailable(contentId, parkingLookup.result, '주차장 정보를 확인하지 못했습니다.');
   const items = rankParkingAlternatives(parkingLookup.result.value.items, { latitude: point.lat, longitude: point.lng });
   return json({ status: items.length ? 'available' : 'empty', contentId, checkedAt: parkingLookup.checkedAt, source: '전국주차장정보표준데이터', items });

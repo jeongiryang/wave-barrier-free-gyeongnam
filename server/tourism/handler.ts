@@ -15,6 +15,7 @@ import { handleDiningAccessibility } from "./dining-accessibility";
 import { handlePlaceLookup } from './place-lookup';
 import { handlePlaceAudio } from './place-audio';
 import { handleParkingAlternatives } from './parking-alternatives';
+import { parkingStore } from './parking-store';
 import { handleRestroomAlternatives } from './restroom-alternatives';
 import { handleSanitarySupply } from './sanitary-supply';
 import { handleSmokingArea } from './smoking-area';
@@ -76,7 +77,7 @@ export async function handleWaveApi(request: Request, env: Env) {
   if (action === "visit-info") return handleVisitInfo(url, env);
   if (action === "return-transport") return handleReturnTransport(url, env);
   if (action === "dining-accessibility") return handleDiningAccessibility(url, env);
-  if (action === "parking-alternatives") return handleParkingAlternatives(url, env);
+  if (action === "parking-alternatives") return handleParkingAlternatives(url, env, parkingStore());
   if (action === "restroom-alternatives") return handleRestroomAlternatives(url, env);
   if (action === "sanitary-supply") return handleSanitarySupply(url, env);
   if (action === "trash-bin") return handleTrashBin(url, env);
