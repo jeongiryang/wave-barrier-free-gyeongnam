@@ -66,7 +66,13 @@ async function assertSettledMarkers(page: Page, info: TestInfo, label: string, e
     }, { message: label + ": full photo/rank must remain inside the real Leaflet canvas and clear of map controls" }).toEqual({ issues: [], settled: true });
   } finally {
     await info.attach(label + "-geometry", { body: JSON.stringify(await readGeometry(page, expectedIds), null, 2), contentType: "application/json" });
-    await page.screenshot({ path: info.outputPath(label + ".png") });
+    // The Pixel project also exercises a desktop viewport before resizing.
+    // Keep its real DPR for geometry checks and the 390px evidence, but avoid
+    // encoding three desktop PNGs at phone density in the same test budget.
+    await page.screenshot({
+      scale: page.viewportSize()!.width >= 960 ? "css" : "device",
+      path: info.outputPath(label + ".png"),
+    });
   }
 }
 
