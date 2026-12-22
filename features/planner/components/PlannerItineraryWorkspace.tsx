@@ -79,7 +79,7 @@ interface PlannerItineraryWorkspaceProps {
 
 function AddPlacesHere({ props }: { props: PlannerItineraryWorkspaceProps }) {
   const [region, setRegion] = useState(props.tripSelection.orderedSavedPlaces[0]?.city || props.archiveContext.region || '경남 전체');
-  return <details className="trip-inline-search" id="trip-add-places"><summary>＋ 장소 더 담기 · {region}</summary><DirectPlaceSearch key={region} region={region} trip={props.tripSelection} officialPlaces={props.activePlaces} profiles={props.archiveContext.profiles} onRegionSelect={setRegion} onPlace={props.onSelectPlace} onBuildItinerary={() => {}} /></details>;
+  return <details className="trip-inline-search" id="trip-add-places"><summary>＋ 장소 더 담기 · {region}</summary><DirectPlaceSearch key={region} idPrefix="itinerary" region={region} trip={props.tripSelection} officialPlaces={props.activePlaces} profiles={props.archiveContext.profiles} onRegionSelect={setRegion} onPlace={props.onSelectPlace} onBuildItinerary={() => {}} /></details>;
 }
 
 function InitialDeparture({ route, locationSearch, tripSelection, onChoosePoint }: PlannerItineraryWorkspaceProps) {
