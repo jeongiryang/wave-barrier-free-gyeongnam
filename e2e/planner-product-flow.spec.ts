@@ -7,6 +7,34 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => sessionStorage.setItem("wave-arrival-session-v1", "done"));
 });
 
+test("일정 안에서 장소를 더 찾을 때 레이블과 키보드 탐색은 해당 검색창에 연결된다", async ({ page }) => {
+  await mockPlannerApi(page, { preserveView: true });
+  await page.goto("/planner");
+  await chooseWaveOption(page.getByRole("combobox", { name: "여행 지역", exact: true }), "창원");
+  const browse = page.locator("#places .simple-direct-search");
+  await browse.getByRole("combobox").fill("경남");
+  await page.getByRole("button", { name: "경남도립미술관 일정에 담기", exact: true }).click();
+  await openItinerary(page, { start: "2027-01-09" });
+  const inline = page.locator("#trip-add-places");
+  await inline.locator("summary").click();
+  const query = inline.getByRole("combobox", { name: "여행지 검색" });
+  await expect(query).toBeVisible();
+  await inline.locator("label").evaluate((label: HTMLLabelElement) => label.click());
+  await expect(query).toBeFocused();
+  await query.fill("진");
+  await query.press("ArrowDown");
+  await expect.poll(() => query.evaluate(input => {
+    const field = input.closest(".simple-direct-search");
+    const active = document.getElementById(input.getAttribute("aria-activedescendant") || "");
+    const results = document.getElementById(input.getAttribute("aria-controls") || "");
+    return Boolean(field?.contains(results) && results?.contains(active) && active?.textContent?.includes("진주"));
+  })).toBe(true);
+  await query.press("Escape");
+  await query.fill("x");
+  await query.press("Enter");
+  await expect(query).toHaveAccessibleDescription("장소나 지역을 두 글자 이상 입력해 주세요.");
+});
+
 test("320px·390px·768px·1440px 직접 검색은 정보 상태·담기·되돌리기·일정 이동을 유지한다", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chromium", "대표 Chromium 프로젝트에서 네 뷰포트를 직접 확인합니다.");
   await page.emulateMedia({ reducedMotion: "reduce" });
