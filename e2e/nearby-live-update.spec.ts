@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { plan } from "./fixtures";
-import { deliverNearby, nearbyPlace, nearbyRequests, openNearby, type MapLayerFixture, type MapRenderFixture } from "./nearby-fixtures";
+import { deliverNearby, nearbyPlace, nearbyRequests, openNearby, withRouteCoverage, type MapLayerFixture, type MapRenderFixture } from "./nearby-fixtures";
 
 type Update = "evidence" | "route" | "crowd";
 const updatedPlace = { ...plan.places[0], name: "경남도립미술관 최신 전시관", image: "https://wave.test/museum-updated.svg", checkedAt: "2026-09-14T02:00:00.000Z" };
@@ -45,6 +45,8 @@ for (const update of ["evidence", "route", "crowd"] as const) for (const complet
   test(`late ${update} updates the same map without losing ${completed ? "completed" : "pending"} nearby search`, async ({ page }, info) => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
+    let releaseRoute!: () => void;
+    const initialRoute = new Promise<void>(resolve => { releaseRoute = resolve; });
     const calls: Record<Update, URL[]> = { evidence: [], route: [], crowd: [] };
     let mapRequests = 0;
     const errors: string[] = [];
@@ -61,16 +63,19 @@ for (const update of ["evidence", "route", "crowd"] as const) for (const complet
           const kind: Update | undefined = url.pathname === "/api/route" ? "route" : url.pathname === "/api/wave" && action === "places" ? "evidence" : url.pathname === "/api/wave" && action === "crowd" ? "crowd" : undefined;
           if (!kind) return request.fallback();
           calls[kind].push(url);
+          if (kind === "route") await initialRoute;
           if (kind === update) await gate;
           return request.fulfill({ json: kind === "route" ? routeBundle : kind === "crowd" ? { crowd: { ...plan.crowd, rate: update === "crowd" ? 88.1 : 24 } } : { places: [update === "evidence" ? updatedPlace : plan.places[0]], missing: [] } });
         });
       });
-      // The selected public leg and automatic itinerary coverage are distinct
-      // requests. Hold only one source of late data after both have started.
-      await expect.poll(() => calls.route.length).toBe(2);
+      // Keep the map request pending across the 650ms timetable debounce.
+      // The two consumers must share the same exact in-flight transit lookup.
+      await expect.poll(() => calls.route.length).toBe(1);
+      await page.clock.runFor(800);
+      releaseRoute();
       await expect.poll(() => calls.evidence.length).toBe(1);
       await expect.poll(() => calls.crowd.length).toBe(1);
-      expect(calls.route.map(url => Object.fromEntries(url.searchParams))).toEqual(Array(2).fill({ mode: "transit", startLat: "35.2422", startLng: "128.6982", endLat: "35.238", endLng: "128.691" }));
+      expect(calls.route.map(url => Object.fromEntries(url.searchParams))).toEqual([{ mode: "transit", startLat: "35.2422", startLng: "128.6982", endLat: "35.238", endLng: "128.691" }]);
       expect(calls.evidence[0].searchParams.get("ids")).toBe("1001");
       expect(calls.crowd[0].searchParams.get("title")).toBe(plan.places[0].name);
       if (update !== "route") await expect.poll(async () => (await renderSnapshot(page)).line?.style).toBe("shortdash");
@@ -125,9 +130,12 @@ for (const update of ["evidence", "route", "crowd"] as const) for (const complet
       await expect(panel.getByRole("link")).toHaveAttribute("href", "https://place.map.kakao.com/1");
       expect(await nearbyRequests(page), "The original result is accepted without a replacement query").toBe(1);
       expect(await tripSelection(page)).toEqual(trip);
-      expect(calls.route).toHaveLength(2); expect(calls.evidence).toHaveLength(1); expect(calls.crowd).toHaveLength(1);
+      await withRouteCoverage(page, async () => {
+        await expect(page.locator(".itinerary-route-coverage [role=status]")).toContainText("전체 1구간 중 1구간 확인");
+      });
+      expect(calls.route).toHaveLength(1); expect(calls.evidence).toHaveLength(1); expect(calls.crowd).toHaveLength(1);
       expect(errors).toEqual([]);
       await info.attach("late-content-nearby-preserved", { body: JSON.stringify({ update, completed, before, after, mapRequests, nearbyRequests: await nearbyRequests(page), routeRequests: calls.route.map(url => Object.fromEntries(url.searchParams)) }, null, 2), contentType: "application/json" });
-    } finally { release(); }
+    } finally { releaseRoute(); release(); }
   });
 }

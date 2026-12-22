@@ -50,7 +50,9 @@ async function fetchNearbyBus(env: Env, endLat: number, endLng: number) {
         || first.failure.code !== "99" || first.failure.httpStatus !== 200
         || first.failure.retryAfterMs !== null || remaining() < 2500) return first;
     retried = true;
-    await new Promise(resolve => setTimeout(resolve, 250));
+    // Leave a brief recovery window when TAGO returns an immediate error.
+    // Keep at least two seconds for the retry within the original deadline.
+    await new Promise(resolve => setTimeout(resolve, Math.min(1000, remaining() - 2000)));
     if (deadline.aborted || remaining() <= 0) return first;
     return query();
   }

@@ -1,3 +1,4 @@
+import { ensureMapView } from './nearby-fixtures';
 import { waveSelectNative } from './wave-select-fixture';
 import { openNaruTool } from './naru-tool-fixtures';
 import { expect, test, type Page, type Locator } from '@playwright/test';
@@ -33,7 +34,8 @@ async function setup(page: Page) {
   await page.route('**/api/**', route => route.fulfill({ status: 503, json: { error: 'Unconfigured synthetic API' } }));
   await mockPlannerApi(page, { preserveView: true });
   const requests: URL[] = [];
-  let completed = 0, journeyCalls = 0, hold: ReturnType<typeof deferred> | null = null;
+  const initial = deferred();
+  let completed = 0, journeyCalls = 0, hold: ReturnType<typeof deferred> | null = initial;
   await page.route('**/api/route?*', async route => {
     const url = new URL(route.request().url());
     requests.push(url); const gate = hold;
@@ -58,9 +60,19 @@ async function setup(page: Page) {
     'wave-trip-order-v1': '{"mode":"manual","ids":["1001","1002"]}', 'wave-trip-schedule-v1': JSON.stringify(schedule) });
   await page.goto('/planner');
   await page.locator(".wave-header").locator(".wave-my-trips").click();
-  // The map loads the selected first leg; automatic coverage checks both days.
-  await expect.poll(() => completed).toBe(3);
-  expect(requests.map(url => url.searchParams.get('endLat') + ',' + url.searchParams.get('endLng')).sort()).toEqual(['35.229,128.683', '35.238,128.691', '35.238,128.691']);
+  // Keep the first leg in flight until the map and both days' automatic checks
+  // overlap. An already completed lookup is deliberately never cached.
+  try {
+    await ensureMapView(page);
+    await expect(page.locator('.recalculate-button')).toHaveAttribute('aria-busy', 'true');
+    await expect.poll(() => requests.length).toBe(2);
+  } finally {
+    hold = null;
+    initial.release();
+  }
+  await expect.poll(() => completed).toBe(2);
+  await expect(page.locator('.recalculate-button')).toHaveAttribute('aria-label', '다시 계산');
+  expect(requests.map(url => url.searchParams.get('endLat') + ',' + url.searchParams.get('endLng')).sort()).toEqual(['35.229,128.683', '35.238,128.691']);
   expect(requests.every(url => url.searchParams.get('startLat') === '35.2422' && url.searchParams.get('startLng') === '128.6982')).toBe(true);
   await expect.poll(async () => (await snapshot(page)).ids).toEqual(['1001', '1002']);
   const launcher = page.getByRole('button', { name: 'WAVE 여행 가이드 나루와 대화 열기', exact: true });
@@ -73,26 +85,26 @@ async function setup(page: Page) {
 test('이동수단만 바꾸면 새 일정 없이 저장한 장소·기간·순서·고정 방문·휴식·편의를 유지한다', async ({ page }) => {
   const app = await setup(page), before = await snapshot(page), gate = deferred();
   const baseline = app.requests.map(url => Object.fromEntries(url.searchParams));
-  expect(baseline.map(item => item.mode)).toEqual(['transit', 'transit', 'transit']);
+  expect(baseline.map(item => item.mode)).toEqual(['transit', 'transit']);
   app.hold(gate);
   try {
     await send(app.chat, '자동차로 이동할게.');
     const confirm = app.chat.getByRole('button', { name: '자동차 이동 경로 확인 · 기존 일정 유지', exact: true });
     await expect(confirm).toBeEnabled();
-    expect(await snapshot(page)).toEqual(before); expect(app.requests).toHaveLength(3);
+    expect(await snapshot(page)).toEqual(before); expect(app.requests).toHaveLength(2);
     await confirm.click();
     await expect(app.chat.getByRole('button', { name: '되돌리기', exact: true })).toBeEnabled();
     // The shared schedule command checks both legs once. Selecting the first
     // checked leg below must consume this coverage, without a duplicate fetch.
-    await expect.poll(() => app.requests.length).toBe(5);
-    const changed = app.requests.slice(3).map(url => Object.fromEntries(url.searchParams));
+    await expect.poll(() => app.requests.length).toBe(4);
+    const changed = app.requests.slice(2).map(url => Object.fromEntries(url.searchParams));
     expect(changed.every(item => item.mode === 'car' && item.startLat === '35.2422' && item.startLng === '128.6982')).toBe(true);
     expect(changed.map(item => `${item.endLat},${item.endLng}`).sort()).toEqual(['35.229,128.683', '35.238,128.691']);
-    expect(app.completed()).toBe(3);
+    expect(app.completed()).toBe(2);
     expect(await snapshot(page)).toEqual({ ...before, schedule: { ...before.schedule, travelMode: 'car' } });
     await expect(app.chat.getByRole('log')).toContainText('여행 설정을 수정했어요');
     await expect(app.chat.getByRole('log')).not.toContainText('조회한 이동 구간을 지도에서 볼 수 있어요');
-    gate.release(); await expect.poll(app.completed).toBe(5);
+    gate.release(); await expect.poll(app.completed).toBe(4);
     await app.chat.getByRole('button', { name: '나루 대화 닫기', exact: true }).click();
     await openNaruTool(page, '이동 구간 확인');
     await expect(waveSelectNative(page.locator('.itinerary-route-coverage').getByRole('combobox', { name: '이동수단', exact: true }))).toHaveValue('car');
@@ -100,7 +112,7 @@ test('이동수단만 바꾸면 새 일정 없이 저장한 장소·기간·순�
     await page.locator('.itinerary-route-coverage').getByRole('button', { name: '이 구간 지도에서 보기', exact: true }).first().click();
     await page.locator('#navigation .reference-route-details > summary').click();
     await expect(page.locator('#navigation .route-mode-sections').getByRole('button', { name: /자동차/ })).toHaveAttribute('aria-pressed', 'true');
-    expect(app.requests).toHaveLength(5);
+    expect(app.requests).toHaveLength(4);
     expect(await snapshot(page)).toEqual({ ...before, schedule: { ...before.schedule, travelMode: 'car' } }); expect(app.journeyCalls()).toBe(0);
   } finally { gate.release(); }
 });
@@ -111,17 +123,18 @@ test('같은 이동수단의 재확인은 실제 응답을 기다리고 휴식�
   try {
     await send(app.chat, '대중교통으로 이동할게.');
     await app.chat.getByRole('button', { name: '대중교통 이동 경로 확인 · 기존 일정 유지', exact: true }).click();
-    await expect.poll(() => app.requests.length).toBe(5);
+    await expect.poll(() => app.requests.length).toBe(4);
     await expect(app.chat.getByRole('log')).not.toContainText('조회한 이동 구간을 지도에서 볼 수 있어요');
-    expect(app.requests.map(url => url.searchParams.get('mode'))).toEqual(['transit', 'transit', 'transit', 'transit', 'transit']);
+    expect(app.requests.map(url => url.searchParams.get('mode'))).toEqual(['transit', 'transit', 'transit', 'transit']);
+    expect(app.requests.slice(2).map(url => url.href).sort()).toEqual(app.requests.slice(0, 2).map(url => url.href).sort());
     expect(await snapshot(page)).toEqual(before);
-    gate.release(); await expect.poll(app.completed).toBe(5);
+    gate.release(); await expect.poll(app.completed).toBe(4);
     await expect(app.chat.getByRole('log')).toContainText('조회한 이동 구간을 지도에서 볼 수 있어요');
     await send(app.chat, '용지호수공원에서 쉬는 시간만 30분으로 바꿔줘.');
     await expect.poll(async () => (await snapshot(page)).schedule.breakMinutesByPlaceId['1002']).toBe(30);
     await expect(app.chat.getByRole('button', { name: '되돌리기', exact: true })).toBeEnabled();
     expect(await snapshot(page)).toEqual({ ...before, schedule: { ...before.schedule, breakMinutesByPlaceId: { ...before.schedule.breakMinutesByPlaceId, '1002': 30 } } });
-    expect(app.journeyCalls()).toBe(0); expect(app.requests).toHaveLength(5);
+    expect(app.journeyCalls()).toBe(0); expect(app.requests).toHaveLength(4);
   } finally { gate.release(); }
 });
 

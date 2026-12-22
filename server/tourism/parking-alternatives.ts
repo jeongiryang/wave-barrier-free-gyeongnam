@@ -97,6 +97,9 @@ export type ParkingStore = {
   finish: (work: Promise<unknown>) => void;
 };
 const parkingTtl = 24 * 60 * 60 * 1000;
+const parkingKey = 'parking:accessible-national';
+const refreshAfter = 18 * 60 * 60 * 1000;
+let refreshAllowedAt = 0;
 const cache = new Map<string, { lookup: Lookup; expires: number }>();
 const pending = new Map<string, Promise<Lookup>>();
 
@@ -147,6 +150,10 @@ async function regionalSnapshot(store: ParkingStore, remaining: () => number, wo
       return { result: { ok: true, value: { items: saved.items, total: saved.items.length } }, checkedAt: saved.checkedAt };
     }
   }
+  return loadRegionalLots(store, work);
+}
+
+async function loadRegionalLots(store: ParkingStore, work: () => Promise<ProviderResult>): Promise<Lookup> {
   const result = await attemptProvider(work());
   const checkedAt = new Date().toISOString();
   if (result.ok && !result.value.partial && result.value.items.length === result.value.total) {
@@ -319,11 +326,26 @@ export async function handleParkingAlternatives(url: URL, env: Env, store?: Park
   // A cold refresh can finish after the response on Vercel. The caller still
   // has the original 17.5s limit and cannot receive incomplete rows.
   const shared = env.TOUR_API_SERVICE_KEY_ENCODED?.trim() ? store : undefined;
-  const parkingLookup = await snapshot('parking:accessible-national', parkingTtl, remaining, context,
-    () => fetchParkingData(env, shared ? budgetClock(40_000) : remaining), shared);
+  const load = () => fetchParkingData(env, shared ? budgetClock(40_000) : remaining);
+  const parkingLookup = await snapshot(parkingKey, parkingTtl, remaining, context, load, shared);
   if (!parkingLookup.result.ok || parkingLookup.result.value.partial) return unavailable(contentId, parkingLookup.result, '주차장 정보를 확인하지 못했습니다.');
+  // Use the last six hours of a valid snapshot to refresh on demand. Never
+  // extend its age on error or make a visitor wait for background updates.
+  const now = Date.now();
+  if (shared && now >= refreshAllowedAt && now - Date.parse(parkingLookup.checkedAt) >= refreshAfter
+      && !pending.has(parkingKey)) {
+    refreshAllowedAt = now + 60 * 60 * 1000;
+    const refresh = loadRegionalLots(shared, load).then(lookup => {
+      if (lookup.result.ok && !lookup.result.value.partial) {
+        cache.set(parkingKey, { lookup, expires: Date.parse(lookup.checkedAt) + parkingTtl });
+      }
+      return lookup;
+    }).finally(() => pending.delete(parkingKey));
+    pending.set(parkingKey, refresh);
+    shared.finish(refresh);
+  }
   const items = rankParkingAlternatives(parkingLookup.result.value.items, { latitude: point.lat, longitude: point.lng });
   return json({ status: items.length ? 'available' : 'empty', contentId, checkedAt: parkingLookup.checkedAt, source: '전국주차장정보표준데이터', items });
 }
 
-export function resetParkingAlternativesCacheForTest() { cache.clear(); pending.clear(); }
+export function resetParkingAlternativesCacheForTest() { cache.clear(); pending.clear(); refreshAllowedAt = 0; }

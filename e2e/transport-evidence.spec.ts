@@ -15,24 +15,24 @@ async function ensureResizedMapView(page: Page) {
   if (narrow) await expect(controls.getByRole("button", { name: "지도", exact: true })).toHaveAttribute("aria-pressed", "true");
 }
 
-async function prepare(page: Page, scenario: "error" | "empty" | "unqueried" | "unknown" | "arrival", english = false, snapshot?: { retrievedAt?: string }, beforeConditions?: () => Promise<void>) {
+async function prepare(page: Page, scenario: "error" | "empty" | "no-stop" | "unqueried" | "unknown" | "arrival", english = false, snapshot?: { retrievedAt?: string }, beforeConditions?: () => Promise<void>) {
   await mockPlannerApi(page, { preserveView: true });
   await page.addInitScript((en) => localStorage.setItem("wave-locale", en ? "en" : "ko"), english);
   await page.emulateMedia({ reducedMotion: "reduce" });
   const arrival = {
     id: "bus-arrival", name: "버스도착",
     state: scenario === "error" ? "error" : scenario === "arrival" ? "live" : "ready",
-    ...(scenario === "unknown" ? {} : { queryStatus: scenario === "error" ? "error" : scenario === "unqueried" ? "not-requested" : "success", resultCount: scenario === "arrival" ? 1 : scenario === "empty" ? 0 : null }),
+    ...(scenario === "unknown" ? {} : { queryStatus: scenario === "error" ? "error" : scenario === "unqueried" || scenario === "no-stop" ? "not-requested" : "success", resultCount: scenario === "arrival" ? 1 : scenario === "empty" ? 0 : null }),
   };
   await page.route("**/api/route**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     configured: true,
     alternatives: [{ id: "car-fast", label: "추천 자동차 경로", provider: "Kakao Mobility", mode: "car", totalTime: 25, totalDistance: 8800, payment: 0, paymentType: "toll", totalWalk: 0, transfers: 0, configured: true, segments: [], geometry: [{ lat: 35.227, lng: 128.681 }, { lat: 35.238, lng: 128.691 }] }],
     providers: [{ ...arrival, id: "tago-bus-arrival", name: "TAGO ARRIVAL", role: "가까운 정류장 도착 예정", configured: true, state: arrival.state === "live" ? "connected" : arrival.state }],
-    context: { nearbyStops: [{ id: "stop", name: "경남도립미술관 정류장", cityCode: "38030" }],
+    context: { nearbyStops: scenario === "no-stop" ? [] : [{ id: "stop", name: "경남도립미술관 정류장", cityCode: "38030" }],
       arrivals: scenario === "arrival" ? [{ route: "101", minutes: snapshot ? 2 : null, stops: snapshot ? 1 : null }] : [], korail: [],
       ...(snapshot ? { arrivalRetrievedAt: snapshot.retrievedAt } : {}),
       catalog: { trainCities: 2, expressTerminals: 0, intercityTerminals: 0 },
-      datasets: [{ id: "bus-stop", name: "버스정류소", state: "live", queryStatus: "success", resultCount: 1 }, arrival,
+      datasets: [{ id: "bus-stop", name: "버스정류소", state: scenario === "no-stop" ? "ready" : "live", queryStatus: "success", resultCount: scenario === "no-stop" ? 0 : 1 }, arrival,
         { id: "train", name: "철도 지역코드", state: "live", queryStatus: "success", resultCount: 2 }],
     },
   }) }));
@@ -111,6 +111,7 @@ for (const english of [false, true]) for (const knownTime of [true, false]) {
 for (const [scenario, expected] of [
   ["error", "운행정보를 확인하지 못했습니다."],
   ["empty", "조회했지만 현재 조건의 결과가 없습니다."],
+  ["no-stop", "조회된 주변 정류장이 없어 버스 도착 정보를 확인할 수 없어요."],
   ["unqueried", "아직 도착정보를 조회하지 않았습니다."],
   ["unknown", "현재 조회 상태를 확인할 수 없습니다."],
 ] as const) {
