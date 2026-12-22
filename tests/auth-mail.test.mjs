@@ -72,6 +72,27 @@ test("malformed recipients fail before transport and caller cannot replace the s
 test("deployment verifies SMTP without sending messages and always closes the connection", async () => {
   let closed = 0;
   await verifyAccountMailer(env, () => ({ verify: async () => true, close: () => { closed++; } }));
-  await assert.rejects(verifyAccountMailer(env, () => ({ verify: async () => { throw new Error("provider details"); }, close: () => { closed++; } })), { message: "AUTH_MAIL_NOT_READY" });
+  const warnings = [];
+  await assert.rejects(verifyAccountMailer(env, () => ({ verify: async () => { throw new Error("provider details"); }, close: () => { closed++; } }), message => warnings.push(message)), { message: "AUTH_MAIL_NOT_READY" });
   assert.equal(closed, 2);
+  assert.deepEqual(warnings, ["WAVE preflight: SMTP verification failed"]);
+});
+
+test("SMTP readiness only logs fixed categories and the public failure remains generic", async () => {
+  for (const [code, responseCode, expected] of [
+    ["EAUTH", 535, "login rejected (535)"], ["EAUTH", 454, "authentication unavailable"],
+    ["ETIMEDOUT", 0, "timeout"], ["ETLS", 0, "TLS failure"], ["EDNS", 0, "DNS failure"],
+    ["ESOCKET", 0, "connection failed"], ["ECONNECTION", 0, "connection failed"],
+    ["private-provider-error", 535, "verification failed"],
+  ]) {
+    const logs = [];
+    let closed = 0;
+    const transport = {
+      verify: async () => { throw Object.assign(new Error("private"), { code, responseCode, response: env.SMTP_PASS }); },
+      close: () => { closed++; },
+    };
+    await assert.rejects(verifyAccountMailer(env, () => transport, (...args) => logs.push(args)), { message: "AUTH_MAIL_NOT_READY" });
+    assert.deepEqual(logs, [[`WAVE preflight: SMTP ${expected}`]]);
+    assert.equal(closed, 1);
+  }
 });

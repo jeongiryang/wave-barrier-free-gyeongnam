@@ -68,6 +68,18 @@ test("CI evidence renderer whitelists fields and fails closed on invalid or non-
   const success = run(JSON.stringify({ ...report, connection, privateUser: "not-for-logs" }));
   assert.equal(success.status, 0, success.stderr);
   assert.deepEqual(JSON.parse(success.stdout), report);
+  for (const [failure, expected] of [
+    [{ ok: false, reason: "native-auth-preflight-failed" }, "native-auth-preflight-failed"],
+    [{ ok: false, reason: "database-counts-invalid" }, "database-counts-invalid"],
+    [{ ok: false, reason: "database-counts-invalid\nnot-for-logs" }, "invalid-response"],
+    [{ error: "not-for-logs", fields: [connection] }, "production-environment"],
+  ]) {
+    const result = run(JSON.stringify({ ...failure, connection }));
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes(`(${expected})`));
+    assert.doesNotMatch(result.stderr, /public-test-password|postgres|not-for-logs/);
+  }
   for (const input of [connection, JSON.stringify({ ...report, readOnly: false }), JSON.stringify({ ...report, affected008: 5 })]) {
     const result = run(input);
     assert.equal(result.status, 1);
