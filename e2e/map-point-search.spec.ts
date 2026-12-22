@@ -67,7 +67,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(await picker.locator(".trip-point-list strong").evaluateAll((names) => names.every((name) => name.scrollWidth <= name.clientWidth))).toBe(true);
       expect((await new AxeBuilder({ page }).include(".trip-point-picker").analyze()).violations).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
-      await page.screenshot({ path: test.info().outputPath(`picker-${width}-${theme}.png`) });
+      await page.screenshot({ scale: width >= 960 ? "css" : "device", path: test.info().outputPath(`picker-${width}-${theme}.png`) });
       await page.keyboard.press("Escape");
       await expect(origin).toBeFocused();
     }

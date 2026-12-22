@@ -10,6 +10,7 @@ import { handleTripsApi } from "../server/trips/handler";
 import { handleTripRetention } from "../server/trips/retention-handler";
 import { handleWeatherApi } from "../server/weather/handler";
 import { handleAssistant } from "../server/assistant/handler";
+import { createGatewayDispatcher } from "../server/assistant/gateway-dispatcher.js";
 import { handleJourneyPreparation } from "../server/assistant/planning";
 import { handleFestivals } from "../server/tourism/festivals";
 import { handleObservations } from '../server/trips/observations-handler';
@@ -24,7 +25,7 @@ export async function handlePortableApi(request: Request): Promise<Response> {
   if (url.pathname === '/api/companions' || /^\/api\/companions\/[a-f0-9]{24}$/.test(url.pathname)) return handleCompanions(request);
 
   if (url.pathname === "/api/wave") return handleWaveApi(request, env);
-  if (url.pathname === "/api/assistant") return handleAssistant(request);
+  if (url.pathname === "/api/assistant") return handleAssistant(request, createGatewayDispatcher);
   if (url.pathname === "/api/assistant/journey") return handleJourneyPreparation(request, env);
   if (url.pathname === "/api/festivals") return handleFestivals(request, env);
   if (url.pathname === "/api/weather") return handleWeatherApi(request);

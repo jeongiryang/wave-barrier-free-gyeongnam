@@ -49,7 +49,7 @@ for (const viewport of [{ width: 2560, height: 1440 }, { width: 1920, height: 10
     const tabs = panel.getByRole('tablist', { name: '나루 작업공간' });
     await checkBounds(page, panel);
     if (viewport.width >= 1920) {
-      await page.screenshot({ path: testInfo.outputPath(`naru-workspace-welcome-${viewport.width}.png`) });
+      await page.screenshot({ scale: viewport.width >= 960 ? "css" : "device", path: testInfo.outputPath(`naru-workspace-welcome-${viewport.width}.png`) });
       await testInfo.attach('workspace-viewport', { body: JSON.stringify({ viewport, panel: await panel.boundingBox() }), contentType: 'application/json' });
     }
     await checkTargets(tabs.getByRole('tab'));
@@ -63,7 +63,7 @@ for (const viewport of [{ width: 2560, height: 1440 }, { width: 1920, height: 10
     await checkTargets(form.locator('button,input:not([type=radio]),select:not([aria-hidden=true]),.naru-pace label'));
     await checkBounds(page, panel);
     await form.locator('.naru-pace').scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath(`naru-workspace-${viewport.width}.png`) });
+    await page.screenshot({ scale: viewport.width >= 960 ? "css" : "device", path: testInfo.outputPath(`naru-workspace-${viewport.width}.png`) });
     const formA11y = await new AxeBuilder({ page }).include('.naru-panel').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
     expect(formA11y.violations).toEqual([]);
     await form.getByRole('button', { name: '이 조건으로 여행 준비 맡기기', exact: true }).click();
@@ -88,7 +88,7 @@ for (const viewport of [{ width: 2560, height: 1440 }, { width: 1920, height: 10
     await checkTargets(saved.locator('button,input'));
     const savedA11y = await new AxeBuilder({ page }).include('.naru-panel').withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
     expect(savedA11y.violations).toEqual([]);
-    await page.screenshot({ path: testInfo.outputPath(`naru-workspace-saved-${viewport.width}.png`) });
+    await page.screenshot({ scale: viewport.width >= 960 ? "css" : "device", path: testInfo.outputPath(`naru-workspace-saved-${viewport.width}.png`) });
     await tabs.getByRole('tab', { name: '대화', exact: true }).click();
     await expect(panel.getByRole('log')).toContainText('선택한 지역과 여행 날짜를 확인했어요.');
     await checkBounds(page, panel);

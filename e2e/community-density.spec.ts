@@ -182,7 +182,7 @@ test('community density changes both real post and editorial grids without chang
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${width}px ${layout} must fit the viewport`).toBeLessThanOrEqual(1);
       expect(requests).toEqual(baseline);
     }
-    if (width === 1440 || width === 390) await page.locator('.community-workspace').screenshot({ path: test.info().outputPath(`community-density-${width}.png`) });
+    if (width === 1440 || width === 390) await page.locator('.community-workspace').screenshot({ scale: width >= 960 ? "css" : "device", path: test.info().outputPath(`community-density-${width}.png`) });
   }
   expect((await new AxeBuilder({ page }).include('.night-community-toolbar').include('.night-sortbar').include('.community-list').analyze()).violations).toEqual([]);
   expect(errors).toEqual([]);

@@ -50,7 +50,8 @@
     "nodemailer": "10.1.4",
     "react": "19.2.9",
     "react-dom": "19.2.9",
-    "three": "0.186.0"
+    "three": "0.186.0",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.13.0",
