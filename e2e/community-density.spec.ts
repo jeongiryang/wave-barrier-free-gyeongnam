@@ -182,9 +182,19 @@ test('community density changes both real post and editorial grids without chang
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${width}px ${layout} must fit the viewport`).toBeLessThanOrEqual(1);
       expect(requests).toEqual(baseline);
     }
-    if (width === 1440 || width === 390) await page.locator('.community-workspace').screenshot({ path: test.info().outputPath(`community-density-${width}.png`) });
+    if (width === 1440 || width === 390) await page.locator('.community-workspace').screenshot({ scale: width >= 960 ? "css" : "device", path: test.info().outputPath(`community-density-${width}.png`) });
   }
   expect((await new AxeBuilder({ page }).include('.night-community-toolbar').include('.night-sortbar').include('.community-list').analyze()).violations).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('community footer opens the licensed sources for every editorial photograph', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await mockPublicShellApi(page);
+  await page.route('**/api/community/posts**', route => route.fulfill({ json: { posts, page: 1, hasMore: false } }));
+  await page.goto('/community');
+  await expect(page.locator('.community-editorial-grid article')).toHaveCount(3);
   // Attribution moved to the shared source page; layout changes must retain
   // the same photographs and the real author/license behind its visible link.
   await page.locator('.wave-balanced-footer a[href="/policies#content-credits"]').click();

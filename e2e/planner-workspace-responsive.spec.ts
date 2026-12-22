@@ -98,7 +98,7 @@ test("workspace keeps two-screen navigation and one itinerary usable across desk
     for (const action of [...await tabs.locator(".night-search-link, .wave-my-trips").all(), page.getByRole("button", { name: "여행 설정", exact: true }), page.getByRole("button", { name: "내 여행에 저장", exact: true }), page.getByRole("button", { name: "공유", exact: true })]) await expectTouchable(action);
     expect(await tripSnapshot(page)).toEqual(before);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: testInfo.outputPath("workspace-" + width + ".png") });
+    await page.screenshot({ scale: width >= 960 ? "css" : "device", path: testInfo.outputPath("workspace-" + width + ".png") });
   }
   expect(errors).toEqual([]);
 });

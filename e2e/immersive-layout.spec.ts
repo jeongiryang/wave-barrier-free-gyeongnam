@@ -19,15 +19,15 @@ for (const width of [1366, 2560, 3840]) test(`immersive landing and planner use 
   expect(fontFaces).toEqual(expect.arrayContaining([{ family: 'WaveScript', status: 'loaded' }, { family: 'WaveHand', status: 'loaded' }]));
   // The owner removed the hero slogan; the map keeps the handwritten font.
   await expect(page.locator('.night-map-signature')).toHaveCSS('font-family', /WaveHand/);
-  await page.screenshot({ path: test.info().outputPath(`landing-${width}.png`) });
+  await page.screenshot({ scale: "css", path: test.info().outputPath(`landing-${width}.png`) });
   await page.locator('#story').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath(`story-${width}.png`) });
+  await page.screenshot({ scale: "css", path: test.info().outputPath(`story-${width}.png`) });
   const closing = page.locator('#closing');
   await closing.scrollIntoViewIfNeeded();
   await expect(closing.locator('h2')).toBeVisible();
   await expect(closing.locator('img,video,canvas,button,a')).toHaveCount(0);
   await expect(closing).toHaveCSS('background-image', 'none');
-  await page.screenshot({ path: test.info().outputPath(`closing-${width}.png`) });
+  await page.screenshot({ scale: "css", path: test.info().outputPath(`closing-${width}.png`) });
   await page.goto('/planner');
   const workspace = page.locator('.simple-search-controls');
   await expect(workspace).toBeVisible();
@@ -49,7 +49,7 @@ for (const width of [1366, 2560, 3840]) test(`immersive landing and planner use 
   await expect(page.locator('html')).toHaveAttribute('data-motion', 'calm');
   await expect.poll(() => page.locator('.wave-night').first().evaluate(node => getComputedStyle(node, '::before').animationName)).toBe('none');
   await expect(page.locator('a[href*="kakaomobility.com/launch/kakaot"]')).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath(`planner-${width}.png`) });
+  await page.screenshot({ scale: "css", path: test.info().outputPath(`planner-${width}.png`) });
 });
 
 
@@ -65,5 +65,5 @@ for (const width of [390, 960]) test(`immersive layouts retain ${width}px access
   await page.goto('/planner');
   await expect(page.locator('.simple-search-controls')).toBeVisible();
   await expectNoOverflow(page);
-  await page.screenshot({ path: test.info().outputPath(`planner-${width}.png`) });
+  await page.screenshot({ scale: width >= 960 ? "css" : "device", path: test.info().outputPath(`planner-${width}.png`) });
 });

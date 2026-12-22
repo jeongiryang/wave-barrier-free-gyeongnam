@@ -22,10 +22,12 @@ export async function fetchPublicTransportData(
   serviceUrl: string,
   operation: string,
   params: Record<string, string> = {},
+  signal: AbortSignal = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.tourism),
 ): Promise<ProviderResult> {
   const key = publicTransportKey(env, provider);
   const context = {provider,family:"public-data" as const,operation:`${serviceUrl.split("/").slice(4).join("/")}/${operation}`};
   if (!key) throw new ProviderRequestError(providerFailure(context,"missing_config"));
+  if (signal.aborted) throw new ProviderRequestError(providerFailure(context, "timeout"));
   const cityCatalog = provider === "tago"
     && serviceUrl === "https://apis.data.go.kr/1613000/TrainInfo" && operation === "GetCtyCodeList";
   const query = new URLSearchParams(cityCatalog
@@ -33,7 +35,7 @@ export async function fetchPublicTransportData(
     : { numOfRows: "30", pageNo: "1", _type: "json", ...params }).toString();
   const response = await requestProvider(context, `${serviceUrl}/${operation}?serviceKey=${key}&${query}`, {
     headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS.tourism),
+    signal,
   }, fetch);
   const raw = await response.text();
   if (!response.ok) {

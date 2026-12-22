@@ -27,7 +27,10 @@ export default function ConnectedLogins({ methods, onUnlink }: { methods: LoginM
     setPending(true);
     setMessage("");
     try {
-      const result = await authClient.unlinkAccount({ providerId: "kakao" });
+      const { data } = await authClient.listAccounts();
+      const account = data?.find(item => item.providerId === "kakao");
+      if (!account) throw new Error("missing-kakao-account");
+      const result = await authClient.unlinkAccount({ accountId: account.id });
       if (result.error) throw new Error("failed");
       onUnlink();
       setMessage("카카오 연결을 해제했습니다. 이메일 로그인과 기존 여행자 이야기는 유지됩니다.");

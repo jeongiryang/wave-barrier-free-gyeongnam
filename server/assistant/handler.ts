@@ -104,7 +104,9 @@ function endpointFor(base: string, path: string) {
   return endpoint;
 }
 
-export async function handleAssistant(request: Request) {
+type GatewayDispatcher = (url: string, signal: AbortSignal) => { close(): Promise<void> } | undefined;
+
+export async function handleAssistant(request: Request, createDispatcher?: GatewayDispatcher) {
   // A separate requester per incoming conversation prevents URL-only in-flight
   // deduplication from sharing one visitor's private answer with another.
   const primaryRequester = createProviderRequester();
@@ -135,10 +137,16 @@ export async function handleAssistant(request: Request) {
       providerRoute = provider.route;
       const hasNext = index < providers.length - 1;
       const control = new AbortController();
-      const timer = hasNext ? setTimeout(() => control.abort(), context.operation === 'health' ? 2500 : 15000) : undefined;
+      const healthBudget = index === 0 ? 4000 : 2000;
+      const timer = hasNext ? setTimeout(() => control.abort(), context.operation === 'health' ? healthBudget : 15000) : undefined;
       const signal = options?.signal ? AbortSignal.any([options.signal, control.signal]) : control.signal;
       try {
-        const response = await provider.requester(context, provider.url, { ...provider.options, signal });
+        const dispatcher = createDispatcher?.(provider.url, signal);
+        const init = { ...provider.options, signal, ...(dispatcher && { dispatcher }) };
+        const response = await provider.requester(context, provider.url, init).finally(() => {
+          // Close gracefully after the response stream is consumed.
+          void dispatcher?.close().catch(() => {});
+        });
         if (!hasNext || context.operation !== 'health') return response;
         const health = await response.json();
         if (record(health) && health.ready === true) return response;

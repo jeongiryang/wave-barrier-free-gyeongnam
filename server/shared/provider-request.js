@@ -1,5 +1,22 @@
 import { classifyProviderResponse, caughtProviderFailure, providerFailure, ProviderRequestError } from "../../lib/provider-failure.js";
 
+// A caller joining an existing request can have less time left. Stop only
+// that caller's wait without cancelling the first request or opening a circuit.
+async function waitForSharedResponse(work, signal, context) {
+  if (!signal) return work;
+  let onAbort;
+  const timeout = new Promise((_, reject) => {
+    onAbort = () => reject(new ProviderRequestError(providerFailure(context, "timeout")));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * No automatic request retry. A warm-instance circuit avoids repeated known
  * restrictions; it is not a global/account quota counter across Vercel instances.
@@ -20,7 +37,7 @@ export function createProviderRequester({ now = Date.now, random = Math.random }
     // A streamed body has a single reader, so it is never shared in flight.
     const shareable = !context.stream && (!options?.method || options.method.toUpperCase() === "GET");
     const existing = shareable ? inFlight.get(requestKey) : undefined;
-    if (existing && !existing.signal?.aborted) return existing.work;
+    if (existing && !existing.signal?.aborted) return waitForSharedResponse(existing.work, options?.signal, context);
     const lease = {};
     if (circuit) halfOpen.set(key, lease);
     const work = Promise.resolve().then(async () => {
